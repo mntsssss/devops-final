@@ -1,0 +1,108 @@
+---
+- name: Deploy DevOps Final on Ubuntu
+  hosts: localhost
+  connection: local
+  become: true
+  vars:
+    project_dir: /opt/devops-final
+
+  tasks:
+    - name: Check Docker
+      ansible.builtin.command: docker --version
+      register: docker_check
+      changed_when: false
+      failed_when: false
+
+    - name: Install Docker when missing
+      ansible.builtin.apt:
+        name: docker.io
+        state: present
+        update_cache: true
+      when: docker_check.rc != 0
+
+    - name: Check Compose
+      ansible.builtin.command: docker compose version
+      register: compose_check
+      changed_when: false
+      failed_when: false
+
+    - name: Install Compose when missing
+      ansible.builtin.apt:
+        name: docker-compose-v2
+        state: present
+        update_cache: true
+      when: compose_check.rc != 0
+
+    - name: Start Docker
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Create project directory
+      ansible.builtin.file:
+        path: "{{ project_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Copy application and Dockerfile
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ project_dir }}/{{ item }}"
+        mode: "0644"
+      loop:
+        - app.js
+        - package.json
+        - package-lock.json
+        - Dockerfile
+        - .dockerignore
+      register: source_files
+
+    - name: Copy Compose file
+      ansible.builtin.copy:
+        src: docker-compose.yml
+        dest: "{{ project_dir }}/docker-compose.yml"
+        mode: "0644"
+
+    - name: Copy monitoring configuration
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ project_dir }}/{{ item }}"
+        mode: "0644"
+      loop:
+        - prometheus.yml
+        - datasource.yml
+      register: monitoring
+
+    - name: Rebuild application after source changes
+      ansible.builtin.command: docker compose build app
+      args:
+        chdir: "{{ project_dir }}"
+      when: source_files.changed
+
+    - name: Start stack
+      ansible.builtin.command: docker compose up -d
+      args:
+        chdir: "{{ project_dir }}"
+      register: stack
+      changed_when: >-
+        (stack.stdout ~ stack.stderr) is search('Created|Started|Recreated|Built|Created network')
+
+    - name: Reload changed monitoring files
+      ansible.builtin.command: docker compose restart prometheus grafana
+      args:
+        chdir: "{{ project_dir }}"
+      when: monitoring.changed and not stack.changed
+
+    - name: Check local endpoints
+      ansible.builtin.uri:
+        url: "{{ item }}"
+        status_code: 200
+      loop:
+        - http://127.0.0.1:3000/health
+        - http://127.0.0.1:9090/-/ready
+        - http://127.0.0.1:3001/api/health
+      register: response
+      until: response.status == 200
+      retries: 30
+      delay: 2
