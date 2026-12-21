@@ -1,0 +1,10 @@
+node_modules
+.git
+.github
+.env
+*.log
+artifacts
+*.test.js
+scripts
+*.yml
+README.md
